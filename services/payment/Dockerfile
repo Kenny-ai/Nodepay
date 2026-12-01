@@ -1,31 +1,38 @@
-FROM golang:1.25.11-alpine AS base
+# Build from the repository root: docker build -f services/payment/Dockerfile .
+FROM node:24-alpine AS deps
 WORKDIR /app
-ENV GOMAXPROCS=2
-
-FROM base AS deps
-COPY go.mod go.sum ./
-RUN go mod download
-
-FROM deps AS dev
-ENV APP_ENV=development
-RUN go install github.com/air-verse/air@v1.65.1
-COPY . .
-EXPOSE 4002
-CMD ["air", "-c", ".air.toml"]
+COPY package.json package-lock.json ./
+COPY services/shared/package.json ./services/shared/package.json
+COPY services/auth/package.json ./services/auth/package.json
+COPY services/payment/package.json ./services/payment/package.json
+COPY services/ledger/package.json ./services/ledger/package.json
+RUN --mount=type=cache,target=/root/.npm npm ci
 
 FROM deps AS build
-COPY . .
-RUN CGO_ENABLED=0 GOOS=linux go build -tags nomsgpack -p 2 -o /out/main ./cmd/api
+COPY tsconfig.json ./
+COPY services/shared ./services/shared
+COPY services/auth ./services/auth
+COPY services/payment ./services/payment
+COPY services/ledger ./services/ledger
+RUN npm run build
 
-FROM alpine:3.20 AS prod
-WORKDIR /app
-RUN apk add --no-cache ca-certificates \
-  && addgroup -S app \
-  && adduser -S -G app app
-COPY --from=build /out/main ./main
-COPY --from=build /app/migrations ./migrations
+FROM build AS dev
+ENV NODE_ENV=development
 EXPOSE 4002
-USER app
-CMD ["./main"]
+CMD ["npm", "run", "start:dev", "--workspace=@nodepay/payment"]
+
+FROM build AS production-deps
+RUN npm prune --omit=dev
+
+FROM node:24-alpine AS prod
+WORKDIR /app
+ENV NODE_ENV=production
+COPY --from=production-deps --chown=node:node /app/node_modules ./node_modules
+# Preserve workspace-local dependencies as well as hoisted dependencies.
+COPY --from=production-deps --chown=node:node /app/services ./services
+COPY --from=production-deps /app/package.json ./
+USER node
+EXPOSE 4002
+CMD ["node", "services/payment/dist/main.js"]
 
 FROM dev AS default

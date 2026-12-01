@@ -1,4 +1,4 @@
-name: payment-microservices-reference
+name: nodepay-local
 
 networks:
   payment_reference:
@@ -15,8 +15,8 @@ x-dev-node-env: &dev-node-env
   NO_PROXY: *internal-no-proxy
   no_proxy: *internal-no-proxy
 
-x-dev-go-env: &dev-go-env
-  APP_ENV: development
+x-dev-backend-env: &dev-backend-env
+  NODE_ENV: development
   ENVIRONMENT: ${ENVIRONMENT:-development}
   LOG_LEVEL: ${LOG_LEVEL:-info}
   NO_PROXY: *internal-no-proxy
@@ -25,9 +25,9 @@ x-dev-go-env: &dev-go-env
 x-db-env: &db-env
   DB_HOST: postgres
   DB_PORT: "5432"
-  DB_USER: ${DB_USER:-payment_reference}
-  DB_PASSWORD: ${DB_PASSWORD:-payment_reference}
-  DB_NAME: payment_reference_core
+  DB_USER: ${DB_USER:-nodepay}
+  DB_PASSWORD: ${DB_PASSWORD:-nodepay-local}
+  DB_NAME: ${DB_NAME:-nodepay}
   DB_SSLMODE: disable
 
 x-redis-env: &redis-env
@@ -48,7 +48,7 @@ x-health-default: &health-default
   start_period: 45s
 
 volumes:
-  postgres_data:
+  nodepay_postgres_data:
   redis_data:
   kafka_data:
 
@@ -94,7 +94,8 @@ services:
 
   auth:
     build:
-      context: ./services/auth
+      context: .
+      dockerfile: services/auth/Dockerfile
       target: dev
     depends_on:
       postgres:
@@ -102,7 +103,7 @@ services:
       redis:
         condition: service_healthy
     environment:
-      <<: [*dev-go-env, *db-env, *redis-env]
+      <<: [*dev-backend-env, *db-env, *redis-env]
       APP_PORT: "4001"
       OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
       OTEL_SERVICE_NAME: auth-service
@@ -111,7 +112,9 @@ services:
     ports:
       - "4001:4001"
     volumes:
-      - ./services/auth:/app
+      - ./services/auth:/app/services/auth
+      - ./services/shared/src:/app/services/shared/src
+      - /app/node_modules
     healthcheck:
       <<: *health-default
       test:
@@ -122,7 +125,8 @@ services:
 
   payment:
     build:
-      context: ./services/payment
+      context: .
+      dockerfile: services/payment/Dockerfile
       target: dev
     depends_on:
       bank-mock:
@@ -136,7 +140,7 @@ services:
       kafka:
         condition: service_healthy
     environment:
-      <<: [*dev-go-env, *db-env, *redis-env, *kafka-env]
+      <<: [*dev-backend-env, *db-env, *redis-env, *kafka-env]
       APP_PORT: "4002"
       BANK_MOCK_URL: ${BANK_MOCK_URL:-http://bank-mock:5001}
       OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
@@ -146,7 +150,9 @@ services:
     ports:
       - "4002:4002"
     volumes:
-      - ./services/payment:/app
+      - ./services/payment:/app/services/payment
+      - ./services/shared/src:/app/services/shared/src
+      - /app/node_modules
     healthcheck:
       <<: *health-default
       test:
@@ -157,7 +163,8 @@ services:
 
   ledger:
     build:
-      context: ./services/ledger
+      context: .
+      dockerfile: services/ledger/Dockerfile
       target: dev
     depends_on:
       auth:
@@ -167,7 +174,7 @@ services:
       kafka:
         condition: service_healthy
     environment:
-      <<: [*dev-go-env, *db-env, *kafka-env]
+      <<: [*dev-backend-env, *db-env, *kafka-env]
       APP_PORT: "4003"
       KAFKA_GROUP_ID: ledger-service
       OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
@@ -177,7 +184,9 @@ services:
     ports:
       - "4003:4003"
     volumes:
-      - ./services/ledger:/app
+      - ./services/ledger:/app/services/ledger
+      - ./services/shared/src:/app/services/shared/src
+      - /app/node_modules
     healthcheck:
       <<: *health-default
       test:
@@ -200,7 +209,7 @@ services:
     environment:
       <<: *dev-node-env
       PORT: "4004"
-      DATABASE_URL: postgres://${DB_USER:-payment_reference}:${DB_PASSWORD:-payment_reference}@postgres:5432/payment_reference_core?sslmode=disable
+      DATABASE_URL: postgres://${DB_USER:-nodepay}:${DB_PASSWORD:-nodepay-local}@postgres:5432/${DB_NAME:-nodepay}?sslmode=disable
       REDIS_HOST: redis
       REDIS_PORT: "6379"
       REDIS_PASSWORD: ""
@@ -248,14 +257,16 @@ services:
         ]
 
   postgres:
+    ports:
+      - "127.0.0.1:${DB_LOCAL_PORT:-5433}:5432"
     image: postgres:15-alpine
     restart: unless-stopped
     environment:
-      POSTGRES_USER: ${DB_USER:-payment_reference}
-      POSTGRES_PASSWORD: ${DB_PASSWORD:-payment_reference}
-      POSTGRES_DB: payment_reference_core
+      POSTGRES_USER: ${DB_USER:-nodepay}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-nodepay-local}
+      POSTGRES_DB: ${DB_NAME:-nodepay}
     volumes:
-      - postgres_data:/var/lib/postgresql/data
+      - nodepay_postgres_data:/var/lib/postgresql/data
       - ./infrastructure/postgres/init.sql:/docker-entrypoint-initdb.d/init.sql
     networks: [payment_reference]
     healthcheck:

@@ -9,6 +9,6 @@ export default defineConfig({
   datasource: {
     url:
       process.env.DATABASE_URL ??
-      'postgres://payment_reference:payment_reference@localhost:5432/payment_reference_core?sslmode=disable',
+      'postgres://nodepay:nodepay-local@localhost:5433/nodepay?sslmode=disable',
   },
 });

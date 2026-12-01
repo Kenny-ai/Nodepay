@@ -1,4 +1,4 @@
-name: payment-microservices-reference-prod
+name: nodepay-prod
 
 networks:
   payment_reference:
@@ -15,8 +15,8 @@ x-prod-node-env: &prod-node-env
   NO_PROXY: *internal-no-proxy
   no_proxy: *internal-no-proxy
 
-x-prod-go-env: &prod-go-env
-  APP_ENV: production
+x-prod-backend-env: &prod-backend-env
+  NODE_ENV: production
   ENVIRONMENT: production
   LOG_LEVEL: ${LOG_LEVEL:-info}
   NO_PROXY: *internal-no-proxy
@@ -27,7 +27,7 @@ x-db-env: &db-env
   DB_PORT: "5432"
   DB_USER: ${DB_USER:?DB_USER is required}
   DB_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD is required}
-  DB_NAME: payment_reference_core
+  DB_NAME: ${DB_NAME:-nodepay}
   DB_SSLMODE: ${DB_SSLMODE:-disable}
 
 x-redis-env: &redis-env
@@ -48,7 +48,7 @@ x-health-default: &health-default
   start_period: 45s
 
 volumes:
-  postgres_data:
+  nodepay_postgres_data:
   redis_data:
   kafka_data:
 
@@ -93,7 +93,8 @@ services:
 
   auth:
     build:
-      context: ./services/auth
+      context: .
+      dockerfile: services/auth/Dockerfile
       target: prod
     restart: unless-stopped
     depends_on:
@@ -102,7 +103,7 @@ services:
       redis:
         condition: service_healthy
     environment: !override
-      <<: [*prod-go-env, *db-env, *redis-env]
+      <<: [*prod-backend-env, *db-env, *redis-env]
       APP_PORT: "4001"
       OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
       OTEL_SERVICE_NAME: auth-service
@@ -119,7 +120,8 @@ services:
 
   payment:
     build:
-      context: ./services/payment
+      context: .
+      dockerfile: services/payment/Dockerfile
       target: prod
     restart: unless-stopped
     depends_on:
@@ -134,7 +136,7 @@ services:
       kafka:
         condition: service_healthy
     environment: !override
-      <<: [*prod-go-env, *db-env, *redis-env, *kafka-env]
+      <<: [*prod-backend-env, *db-env, *redis-env, *kafka-env]
       APP_PORT: "4002"
       BANK_MOCK_URL: ${BANK_MOCK_URL:?BANK_MOCK_URL is required}
       OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
@@ -152,7 +154,8 @@ services:
 
   ledger:
     build:
-      context: ./services/ledger
+      context: .
+      dockerfile: services/ledger/Dockerfile
       target: prod
     restart: unless-stopped
     depends_on:
@@ -163,7 +166,7 @@ services:
       kafka:
         condition: service_healthy
     environment: !override
-      <<: [*prod-go-env, *db-env, *kafka-env]
+      <<: [*prod-backend-env, *db-env, *kafka-env]
       APP_PORT: "4003"
       KAFKA_GROUP_ID: ledger-service
       OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
@@ -194,7 +197,7 @@ services:
     environment: !override
       <<: *prod-node-env
       PORT: "4004"
-      DATABASE_URL: postgres://${DB_USER:?DB_USER is required}:${DB_PASSWORD:?DB_PASSWORD is required}@postgres:5432/payment_reference_core?sslmode=${DB_SSLMODE:-disable}
+      DATABASE_URL: postgres://${DB_USER:?DB_USER is required}:${DB_PASSWORD:?DB_PASSWORD is required}@postgres:5432/${DB_NAME:-nodepay}?sslmode=${DB_SSLMODE:-disable}
       REDIS_HOST: redis
       REDIS_PORT: "6379"
       REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD is required}
@@ -240,9 +243,9 @@ services:
     environment:
       POSTGRES_USER: ${DB_USER:?DB_USER is required}
       POSTGRES_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD is required}
-      POSTGRES_DB: payment_reference_core
+      POSTGRES_DB: ${DB_NAME:-nodepay}
     volumes:
-      - postgres_data:/var/lib/postgresql/data
+      - nodepay_postgres_data:/var/lib/postgresql/data
       - ./infrastructure/postgres/init.sql:/docker-entrypoint-initdb.d/init.sql
     networks: [payment_reference]
     healthcheck:

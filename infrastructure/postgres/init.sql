@@ -1,4 +1,4 @@
--- Local/shared database bootstrap for the Go services.
+-- Local/shared database bootstrap for the NestJS backend services.
 -- The webhook service applies its Prisma migration from its own entrypoint.
 
 CREATE TABLE IF NOT EXISTS merchants (
