@@ -1,10 +1,8 @@
-# Payflow - Payment Microservices Reference Platform
+# Nodepay - Payment Microservices Reference Platform
 
 **Reliable payment orchestration, event-driven accounting, and merchant webhooks in one production-style microservices stack.**
 
-Payflow is a reference implementation of a modern payments platform built around clear service boundaries, strong operational controls, and end-to-end observability. It models the core backend concerns behind a PSP or internal payment gateway: merchant authentication, payment creation, provider authorization, immutable ledger updates, signed event distribution, webhook delivery, and recovery workflows.
-
-**Architectural Overview Diagram:** [View the platform architecture in Excalidraw](https://excalidraw.com/#json=smmq0b8SlWely_eZv-2FN,HCvjDUPG6GQi2oykP_nBtQ)
+Nodepay is a payment microservices reference platform built entirely with TypeScript and NestJS on Node.js 24. It uses PostgreSQL for durable storage, Redis for caching and queues, and Kafka for payment events. It models the core backend concerns behind a PSP or internal payment gateway: merchant authentication, payment creation, provider authorization, immutable ledger updates, signed event distribution, webhook delivery, and recovery workflows.
 
 ## Table of Contents
 
@@ -24,7 +22,7 @@ Payflow is a reference implementation of a modern payments platform built around
 
 ## Platform Vision
 
-Payflow demonstrates how to structure a payment backend as a set of focused, independently deployable services instead of one large application. The platform is designed to show how merchant-facing APIs, internal trust boundaries, asynchronous eventing, ledger integrity, idempotent payment handling, and webhook fan-out can work together in a realistic system.
+Nodepay demonstrates how to structure a payment backend as a set of focused, independently deployable services instead of one large application. The platform is designed to show how merchant-facing APIs, internal trust boundaries, asynchronous eventing, ledger integrity, idempotent payment handling, and webhook fan-out can work together in a realistic system.
 
 This repository is especially useful for teams building:
 
@@ -53,7 +51,32 @@ The current implementation includes:
 
 ## Architecture
 
-The system is composed of six application services plus supporting infrastructure:
+All six application services use NestJS. Auth, payment, and ledger replace the
+previous Go/Gin implementations; no Go toolchain is required. Their shared
+`@nodepay/shared` workspace provides database access, Redis helpers, request
+signatures, error responses, metrics, tracing, and precise JSON serialization.
+
+```mermaid
+flowchart LR
+    Client[Merchant client] --> Gateway[API gateway]
+    Gateway --> Auth[Auth service]
+    Gateway --> Payment[Payment service]
+    Gateway --> Ledger[Ledger service]
+    Gateway --> Webhook[Webhook service]
+    Payment --> Bank[Mock bank]
+    Payment --> Kafka[Kafka]
+    Kafka --> Ledger
+    Kafka --> Webhook
+    Auth --> PG[(PostgreSQL)]
+    Payment --> PG
+    Ledger --> PG
+    Webhook --> PG
+    Auth --> Redis[(Redis)]
+    Payment --> Redis
+    Webhook --> Redis
+```
+
+The application services retain separate deployment and service boundaries:
 
 ### 1. Gateway (`NestJS`)
 
@@ -65,7 +88,7 @@ The single ingress point for merchant traffic.
 - Signs internal service-to-service calls
 - Exposes health and Prometheus metrics endpoints
 
-### 2. Auth Service (`Go + Gin`)
+### 2. Auth Service (`TypeScript + NestJS`)
 
 The merchant credential authority for the platform.
 
@@ -75,7 +98,7 @@ The merchant credential authority for the platform.
 - Caches validation results in Redis
 - Exposes an internal validation API used by the gateway
 
-### 3. Payment Service (`Go + Gin`)
+### 3. Payment Service (`TypeScript + NestJS`)
 
 The payment orchestration engine.
 
@@ -86,7 +109,7 @@ The payment orchestration engine.
 - Publishes signed `payment.succeeded` and `payment.failed` events to Kafka
 - Runs a recovery worker that republishes missed events
 
-### 4. Ledger Service (`Go + Gin`)
+### 4. Ledger Service (`TypeScript + NestJS`)
 
 The accounting and balance subsystem.
 
@@ -94,7 +117,8 @@ The accounting and balance subsystem.
 - Validates event signatures before processing
 - Creates debit and credit journal entries for successful payments
 - Maintains merchant materialized balances
-- Tracks processed events for exactly-once style replay protection
+- Deduplicates by event ID and payment under a database transaction lock
+- Retries failed postings before committing Kafka offsets
 - Exposes balance and verification endpoints
 
 ### 5. Webhook Service (`NestJS + BullMQ + Prisma`)
@@ -132,19 +156,19 @@ The demonstration provider boundary.
 
 ## Service Breakdown
 
-| Service | Port | Primary Responsibility |
-|---|---:|---|
-| `gateway` | `3000` | Merchant-facing API gateway and auth enforcement |
-| `auth` | `4001` | Merchant creation, API key issuance, validation, revocation |
-| `payment` | `4002` | Payment lifecycle orchestration and event publication |
-| `ledger` | `4003` | Journal entries, balances, and event processing |
-| `webhook` | `4004` | Webhook endpoint management and delivery pipeline |
-| `bank-mock` | `5001` | Simulated provider authorization API |
-| `postgres` | `5432` | Durable application storage |
-| `redis` | `6379` | Caching, locks, queues |
-| `kafka` | `9092` | Event transport backbone |
-| `prometheus` | `9090` | Metrics collection |
-| `grafana` | `3001` | Dashboards and monitoring |
+| Service      | Container port | Default host access | Primary responsibility                          |
+| ------------ | -------------: | ------------------- | ----------------------------------------------- |
+| `gateway`    |         `3000` | `localhost:3000`    | Merchant API gateway and auth enforcement       |
+| `auth`       |         `4001` | `localhost:4001`    | Merchant creation and API key management        |
+| `payment`    |         `4002` | `localhost:4002`    | Payment orchestration and event publication     |
+| `ledger`     |         `4003` | `localhost:4003`    | Journal entries, balances, and event processing |
+| `webhook`    |         `4004` | `localhost:4004`    | Webhook management and delivery                 |
+| `bank-mock`  |         `5001` | `localhost:5001`    | Simulated provider authorization                |
+| `postgres`   |         `5432` | `127.0.0.1:5433`    | Durable application storage                     |
+| `redis`      |         `6379` | Docker network only | Caches, locks, and queues                       |
+| `kafka`      |         `9092` | Docker network only | Payment event transport                         |
+| `prometheus` |         `9090` | `localhost:9090`    | Metrics collection                              |
+| `grafana`    |         `3000` | `127.0.0.1:3001`    | Dashboards and monitoring                       |
 
 ## Key Capabilities
 
@@ -191,10 +215,12 @@ The demonstration provider boundary.
 
 ### Application Services
 
+All service containers and CI jobs use Node.js 24.
+
 - **Gateway:** NestJS 11, Axios, Prometheus, OpenTelemetry
-- **Auth:** Go 1.25, Gin, GORM, Redis, Postgres
-- **Payment:** Go 1.25, Gin, GORM, Redis, Kafka
-- **Ledger:** Go 1.25, Gin, GORM, Kafka
+- **Auth:** TypeScript, NestJS 11, node-postgres, Redis
+- **Payment:** TypeScript, NestJS 11, node-postgres, Redis, KafkaJS
+- **Ledger:** TypeScript, NestJS 11, node-postgres, KafkaJS
 - **Webhook:** NestJS 11, Prisma, BullMQ, Redis, KafkaJS
 - **Bank Mock:** NestJS 11
 
@@ -211,18 +237,23 @@ The demonstration provider boundary.
 ## Repository Structure
 
 ```text
-payflow/
+Nodepay/
 ├── services/
+│   ├── shared/         # Common database, security, metrics, and tracing helpers
 │   ├── gateway/        # NestJS API gateway
-│   ├── auth/           # Go auth and key management service
-│   ├── payment/        # Go payment orchestration service
-│   ├── ledger/         # Go ledger and balance service
+│   ├── auth/           # NestJS auth and key management service
+│   ├── payment/        # NestJS payment orchestration service
+│   ├── ledger/         # NestJS ledger and balance service
 │   ├── webhook/        # NestJS webhook management + delivery service
 │   └── bank-mock/      # Mock payment provider
 ├── infrastructure/
 │   ├── postgres/       # DB bootstrap SQL
 │   ├── prometheus/     # Prometheus config and alerts
 │   └── grafana/        # Provisioned dashboards and datasources
+├── test/               # PostgreSQL integration and full-stack Node tests
+├── package.json        # npm workspaces for shared, auth, payment, and ledger
+├── package-lock.json
+├── tsconfig.json       # Shared TypeScript compiler settings
 ├── load-tests/         # k6 scenarios and documentation
 ├── postman/            # Postman collection for local API exploration
 ├── docker-compose.yml
@@ -236,17 +267,53 @@ payflow/
 ### Prerequisites
 
 - Docker and Docker Compose
+- Node.js 24 and npm for running workspace builds and tests on the host
 
 ### 1. Configure local environment
 
 ```bash
-cp .env.example .env
+test -f .env || cp .env.example .env
 ```
+
+The local database defaults to `nodepay`, with role `nodepay`, inside the
+`nodepay-local` Compose project. Its volume is separate from the previous
+`payment-microservices-reference` project, so existing data is preserved. Redis
+and Kafka are also isolated to avoid replaying old payment events into the new database.
+
+Set `DB_NAME`, `DB_USER`, and `DB_PASSWORD` in your ignored `.env` before the
+first start. PostgreSQL is available from your computer at `127.0.0.1:5433`
+(change `DB_LOCAL_PORT` if needed). Containers use `postgres:5432`. In DBeaver,
+choose PostgreSQL, enter those host/port/database values, and use the credentials
+from `.env`. The password is never committed.
+
+```bash
+docker compose up -d --wait postgres
+docker compose exec postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
+```
+
+The bootstrap SQL creates backend tables on the first initialization of the
+new volume. The webhook entrypoint applies its Prisma migrations. Changing
+credentials in `.env` after initialization does not alter an existing role or database.
+`docker compose down` preserves data; adding `-v` deletes the project volumes.
 
 ### 2. Start the stack
 
 ```bash
-docker compose up --build
+# Application services and their PostgreSQL, Redis, and Kafka dependencies.
+docker compose up -d --build --wait gateway
+
+# Include monitoring and the remaining infrastructure services.
+docker compose up -d --build --wait
+```
+
+The auth, payment, and ledger Dockerfiles build from the repository root so the
+shared workspace and workspace-local dependencies are included. The other three
+services retain their own build contexts. Development containers watch service
+source files; rebuild the migrated images after changing shared helpers or dependencies.
+
+```bash
+docker compose build auth payment ledger
+docker compose up -d --renew-anon-volumes --wait auth payment ledger
 ```
 
 ### 3. Verify core services
@@ -256,6 +323,7 @@ docker compose up --build
 - Payment: `http://localhost:4002/health`
 - Ledger: `http://localhost:4003/health`
 - Webhook: `http://localhost:4004/health`
+- Bank mock: `http://localhost:5001/`
 - Prometheus: `http://localhost:9090`
 - Grafana: `http://localhost:3001`
 
@@ -307,9 +375,9 @@ The gateway fronts the platform and exposes merchant-facing routes under `/v1`.
 
 This repository is built like an operations-aware platform, not just an API demo.
 
-- Every service exposes `/health`
+- Gateway, auth, payment, ledger, and webhook expose `/health`; the bank mock health check uses `/`
 - Prometheus metrics are available across the stack
-- Jaeger receives OpenTelemetry traces from both Node.js and Go services
+- Jaeger receives OpenTelemetry traces from all Node.js services
 - Grafana dashboards are provisioned for payment flow, service health, Kafka health, webhook health, and k6 load testing
 - The payment service includes an event recovery loop for unpublished events
 - The webhook service exposes delivery history and dead-letter retry operations
@@ -318,12 +386,89 @@ This repository is built like an operations-aware platform, not just an API demo
 
 The repository includes unit, integration, and end-to-end coverage across services, plus security checks in CI.
 
-- Node services run unit and integration suites with Jest
-- Go services run tests with `go test`
+- Gateway, webhook, and bank mock use Jest
+- Auth, payment, ledger, and shared helpers use TypeScript and the Node test runner
 - Prisma client generation is part of webhook CI
-- `npm audit` and `govulncheck` are part of the GitHub Actions pipeline
+- `npm audit` checks production dependencies in the GitHub Actions pipeline
 - Repository hygiene checks prevent committed local env files
 - Load testing is supported through the bundled `k6` setup
+
+The root npm workspace contains `shared`, `auth`, `payment`, and `ledger`:
+
+```bash
+npm ci
+npm run build
+npm test
+```
+
+`npm test` builds those workspaces and runs their unit tests. PostgreSQL integration
+tests require `TEST_DATABASE_URL`; each run creates and removes a disposable schema
+within that database. The test role needs permission to create schemas. Supply the
+connection string using your local database credentials, with any special characters
+in the username and password URL-encoded:
+
+```bash
+TEST_DATABASE_URL='postgres://user:password@127.0.0.1:5433/nodepay?sslmode=disable' npm run test:integration
+```
+
+The integration suite covers concurrent idempotency, key revocation and expiration,
+ledger event replay, transaction rollback, exact int64 values in columns and JSONB
+metadata, event recovery, and signed HTTP requests.
+
+With the application stack running, test the complete payment flow:
+
+```bash
+npm run test:e2e
+```
+
+This suite reads `.env` for internal request signing, provisions a test merchant,
+creates simulated payments, checks response replay and tenant isolation, waits for
+Kafka ledger postings, and verifies gateway access. It creates test records in the
+running database. Override its default URLs with `TEST_AUTH_URL`, `TEST_PAYMENT_URL`,
+`TEST_LEDGER_URL`, and `TEST_GATEWAY_URL` when needed.
+
+Gateway, webhook, and bank mock retain separate npm packages and Jest suites:
+
+```bash
+docker compose exec gateway npm test -- --runInBand
+docker compose exec webhook npm test -- --runInBand
+docker compose exec bank-mock npm test -- --runInBand
+```
+
+CI runs workspace unit tests, PostgreSQL integration tests, dependency audits,
+Compose validation, development and production image builds, and a full-stack
+end-to-end deployment gate. Build a migrated production image from the repository root:
+
+```bash
+docker build -f services/auth/Dockerfile --target prod -t nodepay-auth .
+```
+
+### Migration behavior
+
+HTTP routes, internal HMAC authentication, Go response field casing, existing
+PostgreSQL table names, and Redis key formats are retained. SQL is parameterized;
+ledger postings and payment/idempotency record updates use transactions.
+No schema reset or data copy is required for an existing database.
+
+Amounts are handled as `bigint` internally and serialized as exact JSON numeric
+literals. PostgreSQL JSON/JSONB parsing also preserves large integers in metadata. Direct backend clients must parse large integers without rounding.
+The existing gateway and webhook JSON handling still uses JavaScript numbers;
+use safe integer amounts through those services until their wire handling is upgraded.
+
+Concurrent requests for a payment still in `processing` receive HTTP 409. A
+completed or failed payment replays its stored result. Database uniqueness
+prevents another bank authorization even if Redis is unavailable. Payment keys
+remain reserved after the 24-hour cache TTL, as in the existing database schema.
+An interrupted bank call that leaves a payment in `processing` requires provider
+reconciliation; the event recovery worker only republishes final states.
+
+Publication retries use the payment ID as a stable event ID. The ledger also
+deduplicates by payment under a transaction lock, including historical events
+with different event IDs. Kafka posting failures retry the current offset before
+committing it. Invalid signatures and invalid events are discarded and logged.
+Both successful and failed final payment states are eligible for event recovery.
+The ledger retries transient topic-metadata errors while a fresh Kafka broker
+initializes its topics.
 
 Run the full local stack and then use the load-test overlay when you want gateway-level performance validation:
 
@@ -340,11 +485,23 @@ This codebase is a strong reference platform for payment systems, but it is stil
 - The default compose setup is optimized for local development and teaching
 - Production secrets, network policy, and infrastructure hardening should be handled outside the repository defaults
 
-For production-style runs, use the stricter environment contract in `docker-compose.prod.yml`, which requires explicit secrets for internal auth, Redis, webhook encryption, and event signing.
+For production-style runs, use the stricter environment contract in
+`docker-compose.prod.yml`, which requires explicit credentials and secrets:
+
+```bash
+test -f .env.prod || cp .env.prod.example .env.prod
+# Fill in the required values before starting the production project.
+docker compose --env-file .env.prod -f docker-compose.prod.yml up -d --build --wait
+```
+
+The production Compose project defaults to `nodepay-prod` and uses its own
+PostgreSQL volume. It does not reuse the development database. Migrated service
+images run compiled JavaScript as the `node` user and include both hoisted and
+workspace-local production dependencies.
 
 ## Why This Repo Stands Out
 
-Unlike many payment demos that stop at a single API endpoint, Payflow models the downstream systems that make payment platforms trustworthy in practice:
+Unlike many payment demos that stop at a single API endpoint, Nodepay models the downstream systems that make payment platforms trustworthy in practice:
 
 - Idempotency that survives retries
 - Event signatures across service boundaries
